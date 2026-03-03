@@ -62,6 +62,7 @@ program
 
     try {
       const providerInstance = ProviderFactory.create(provider, storage);
+      await providerInstance.loadFromStorage();
       await providerInstance.addKey(apiKey, priority);
       console.log(chalk.green(`✓ API key added for ${provider}`));
     } catch (error) {
@@ -100,6 +101,7 @@ program
     }
 
     const providerInstance = ProviderFactory.create(provider, storage);
+    await providerInstance.loadFromStorage();
     const keys = providerInstance.listKeys();
     const currentKey = providerInstance.getCurrentKey();
 
@@ -179,6 +181,7 @@ program
 
     for (const providerName of providers) {
       const providerInstance = ProviderFactory.create(providerName, storage);
+      await providerInstance.loadFromStorage();
       const keys = providerInstance.listKeys();
       const currentKey = providerInstance.getCurrentKey();
 

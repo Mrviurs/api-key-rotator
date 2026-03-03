@@ -408,6 +408,12 @@ MIT License - 详见 LICENSE 文件
 
 ## 更新日志
 
+### v0.1.1 (2026-03-03)
+
+- ✅ Bug Fix: 添加 `loadFromStorage()` 调用修复 API Key 无法正确加载的问题
+- ✅ 优化: status/list/rotate/daemon 命令现在正确读取存储的 Key
+- ✅ 优化: add 命令在添加前先加载已有 Keys 避免覆盖
+
 ### v0.1.0 (2026-03-03)
 
 - ✅ 初始版本发布
