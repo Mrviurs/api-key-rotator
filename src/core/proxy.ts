@@ -1,6 +1,11 @@
 /**
  * Proxy Support for HTTP Requests
  * Provides HTTP/HTTPS proxy configuration with authentication support
+ *
+ * SECURITY NOTE:
+ * - Proxy credentials are encrypted at rest via ConfigStore
+ * - Basic authentication uses base64 encoding (not encryption) - use HTTPS
+ * - Consider using digest authentication or token-based auth where available
  */
 
 export interface ProxyConfig {
@@ -8,7 +13,7 @@ export interface ProxyConfig {
   url: string;
   /** Proxy username (optional) */
   username?: string;
-  /** Proxy password (optional) */
+  /** Proxy password (optional, stored encrypted) */
   password?: string;
   /** Bypass proxy for these hosts (optional) */
   bypass?: string[];

@@ -72,6 +72,20 @@ export function getLogFilePath(): string {
 }
 
 /**
+ * Get the daemon PID file path
+ */
+export function getPidFilePath(): string {
+  return path.join(getConfigDir(), 'daemon.pid');
+}
+
+/**
+ * Get the daemon status file path
+ */
+export function getDaemonStatusFilePath(): string {
+  return path.join(getConfigDir(), 'daemon-status.json');
+}
+
+/**
  * Check if configuration exists
  */
 export async function configExists(): Promise<boolean> {

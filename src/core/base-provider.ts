@@ -1,6 +1,59 @@
 /**
  * Base Provider Abstract Class
- * Provides common functionality for all API providers
+ *
+ * Provides common functionality for all API providers including key management,
+ * rotation logic, storage persistence, and HTTP client configuration.
+ *
+ * This class should be extended by all provider implementations. It implements
+ * the Provider interface and provides default implementations for common operations.
+ *
+ * @example
+ * ```typescript
+ * import { BaseProvider } from './base-provider.js';
+ * import { ProviderInfo } from './provider.js';
+ * import { SecureStorage } from './storage.js';
+ *
+ * export class CustomProvider extends BaseProvider {
+ *   constructor(storage: SecureStorage) {
+ *     const info: ProviderInfo = {
+ *       name: 'custom',
+ *       displayName: 'Custom AI',
+ *       baseUrl: 'https://api.custom.ai',
+ *       documentation: 'https://docs.custom.ai',
+ *       defaultModel: 'custom-model-v1',
+ *       supportedFeatures: ['streaming'],
+ *     };
+ *     super('custom', storage, info);
+ *   }
+ *
+ *   // Required: Implement key validation
+ *   async validateKey(key: string): Promise<boolean> {
+ *     // Validate the key with the provider's API
+ *     const response = await fetch('https://api.custom.ai/validate', {
+ *       headers: { 'Authorization': `Bearer ${key}` }
+ *     });
+ *     return response.ok;
+ *   }
+ *
+ *   // Optional: Override quota
+ *   protected getDefaultQuota(): number {
+ *     return 500000; // Custom quota limit
+ *   }
+ *
+ *   // Optional: Fetch usage from API
+ *   protected async fetchUsageFromApi(key: string) {
+ *     const response = await fetch('https://api.custom.ai/usage', {
+ *       headers: { 'Authorization': `Bearer ${key}` }
+ *     });
+ *     const data = await response.json();
+ *     return { used: data.used, max: data.max, resetAt: new Date(data.resetAt) };
+ *   }
+ * }
+ * ```
+ *
+ * @abstract
+ * @class BaseProvider
+ * @implements {Provider}
  */
 
 import {
@@ -15,13 +68,88 @@ import {
 import { SecureStorage } from './storage.js';
 import { HttpClient, ProxyConfig } from '../network/index.js';
 
+/**
+ * Abstract base class for AI service providers.
+ *
+ * Implements common functionality for key management, rotation, storage persistence,
+ * and HTTP client configuration. Provider implementations must extend this class
+ * and implement the abstract validateKey method.
+ *
+ * @abstract
+ * @class BaseProvider
+ * @implements {Provider}
+ */
 export abstract class BaseProvider implements Provider {
+  /**
+   * The unique name identifier for this provider.
+   *
+   * @type {string}
+   * @readonly
+   */
   readonly name: string;
+
+  /**
+   * Internal array of API keys managed by this provider.
+   * Keys are stored decrypted in memory for active use.
+   *
+   * @protected
+   * @type {ApiKey[]}
+   */
   protected keys: ApiKey[] = [];
+
+  /**
+   * ID of the currently active API key.
+   *
+   * @protected
+   * @type {string | undefined}
+   */
+  protected currentKeyId?: string;
+
+  /**
+   * Secure storage instance for persisting encrypted keys.
+   *
+   * @protected
+   * @type {SecureStorage}
+   */
   protected storage: SecureStorage;
+
+  /**
+   * Provider information including display name, base URL, and features.
+   *
+   * @protected
+   * @type {ProviderInfo}
+   */
   protected info: ProviderInfo;
+
+  /**
+   * HTTP client for making API requests with proxy support.
+   *
+   * @protected
+   * @type {HttpClient}
+   */
   protected httpClient: HttpClient;
 
+  /**
+   * Creates a new BaseProvider instance.
+   *
+   * @param {string} name - Unique provider name identifier
+   * @param {SecureStorage} storage - Secure storage instance for key persistence
+   * @param {ProviderInfo} info - Provider metadata and capabilities
+   * @param {ProxyConfig} [proxy] - Optional proxy configuration for HTTP requests
+   *
+   * @example
+   * ```typescript
+   * const info: ProviderInfo = {
+   *   name: 'anthropic',
+   *   displayName: 'Anthropic (Claude)',
+   *   baseUrl: 'https://api.anthropic.com',
+   *   documentation: 'https://docs.anthropic.com',
+   *   defaultModel: 'claude-3-5-sonnet-20241022',
+   *   supportedFeatures: ['streaming', 'function-calling', 'vision'],
+   * };
+   * super('anthropic', storage, info);
+   * ```
+   */
   constructor(name: string, storage: SecureStorage, info: ProviderInfo, proxy?: ProxyConfig) {
     this.name = name;
     this.storage = storage;
@@ -30,42 +158,105 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Set proxy configuration for this provider
+   * Sets the proxy configuration for this provider's HTTP client.
+   *
+   * @param {ProxyConfig} proxy - Proxy configuration including host, port, and auth
+   *
+   * @example
+   * ```typescript
+   * provider.setProxy({
+   *   protocol: 'http',
+   *   host: 'proxy.example.com',
+   *   port: 8080,
+   *   auth: { username: 'user', password: 'pass' }
+   * });
+   * ```
    */
   setProxy(proxy: ProxyConfig): void {
     this.httpClient.setProxy(proxy);
   }
 
   /**
-   * Clear proxy configuration
+   * Clears the proxy configuration for this provider.
+   *
+   * @example
+   * ```typescript
+   * provider.clearProxy();
+   * ```
    */
   clearProxy(): void {
     this.httpClient.clearProxy();
   }
 
   /**
-   * Get HTTP client for making requests
+   * Gets the HTTP client instance used by this provider.
+   *
+   * @returns {HttpClient} The HTTP client for making requests
+   *
+   * @example
+   * ```typescript
+   * const client = provider.getHttpClient();
+   * const response = await client.get('https://api.example.com/data');
+   * ```
    */
   getHttpClient(): HttpClient {
     return this.httpClient;
   }
 
   /**
-   * Get provider information
+   * Gets the provider information metadata.
+   *
+   * @returns {ProviderInfo} Provider information including name, URL, and features
+   *
+   * @example
+   * ```typescript
+   * const info = provider.getInfo();
+   * console.log(info.displayName); // 'Anthropic (Claude)'
+   * console.log(info.supportedFeatures); // ['streaming', 'function-calling', ...]
+   * ```
    */
   getInfo(): ProviderInfo {
     return this.info;
   }
 
   /**
-   * Validate an API key
-   * Must be implemented by each provider
+   * Validates an API key with the provider's API.
+   *
+   * This method must be implemented by each provider to verify that a key
+   * is valid by making a request to the provider's API.
+   *
+   * @abstract
+   * @param {string} key - The API key to validate
+   * @returns {Promise<boolean>} True if the key is valid, false otherwise
+   *
+   * @example
+   * ```typescript
+   * async validateKey(key: string): Promise<boolean> {
+   *   const response = await fetch('https://api.example.com/validate', {
+   *     headers: { 'Authorization': `Bearer ${key}` }
+   *   });
+   *   return response.ok;
+   * }
+   * ```
    */
   abstract validateKey(key: string): Promise<boolean>;
 
   /**
-   * Get current usage/quota for a key
-   * Default implementation returns stored quota, can be overridden
+   * Gets the current usage/quota information for an API key.
+   *
+   * First checks stored quota information, then attempts to fetch from the
+   * provider's API if available. Falls back to default quota if neither
+   * source has data.
+   *
+   * @param {string} key - The API key to get usage for
+   * @returns {Promise<UsageInfo>} Usage information including used, max, remaining, and percentage
+   *
+   * @example
+   * ```typescript
+   * const currentKey = provider.getCurrentKey();
+   * const usage = await provider.getUsage(currentKey.value);
+   * console.log(`Used: ${usage.used}/${usage.max} (${usage.percentageUsed}%)`);
+   * ```
    */
   async getUsage(key: string): Promise<UsageInfo> {
     const storedKey = this.keys.find((k) => k.value === key);
@@ -104,8 +295,21 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Rotate to the next available key
-   * Common implementation for all providers
+   * Rotates to the next available API key.
+   *
+   * Selects the next key based on priority and round-robin logic.
+   * Higher priority keys are preferred, with least recently used
+   * breaking ties.
+   *
+   * @returns {Promise<RotationResult>} Result of the rotation operation
+   *
+   * @example
+   * ```typescript
+   * const result = await provider.rotate();
+   * if (result.success) {
+   *   console.log(`Rotated from ${result.previousKeyId} to ${result.newKeyId}`);
+   * }
+   * ```
    */
   async rotate(): Promise<RotationResult> {
     const currentKey = this.getCurrentKey();
@@ -132,8 +336,20 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Add a new API key
-   * Common implementation with validation
+   * Adds a new API key to this provider.
+   *
+   * Validates the key before adding. Throws an error if validation fails.
+   *
+   * @param {string} key - The API key to add
+   * @param {number} [priority=0] - Priority for rotation (higher = preferred)
+   * @returns {Promise<void>}
+   * @throws {Error} If the key is invalid
+   *
+   * @example
+   * ```typescript
+   * await provider.addKey('sk-ant-...', 100); // High priority
+   * await provider.addKey('sk-ant-...', 0);   // Low priority
+   * ```
    */
   async addKey(key: string, priority = 0): Promise<void> {
     const valid = await this.validateKey(key);
@@ -153,8 +369,16 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Remove an API key
-   * Common implementation for all providers
+   * Removes an API key from this provider.
+   *
+   * @param {string} keyId - The ID of the key to remove
+   * @returns {Promise<void>}
+   * @throws {Error} If the key doesn't exist or is the only remaining key
+   *
+   * @example
+   * ```typescript
+   * await provider.removeKey('anthropic-1234567890-abc123');
+   * ```
    */
   async removeKey(keyId: string): Promise<void> {
     const keyExists = this.keys.some((k) => k.id === keyId);
@@ -167,12 +391,31 @@ export abstract class BaseProvider implements Provider {
       throw new Error('Cannot remove the only remaining key');
     }
 
+    // Check if we're removing the current key
+    const isCurrentKey = this.currentKeyId === keyId;
+
     this.keys = this.keys.filter((k) => k.id !== keyId);
+
+    // If we removed the current key, switch to another one
+    if (isCurrentKey && this.keys.length > 0) {
+      this.currentKeyId = this.keys[0].id;
+    }
+
     await this.saveToStorage();
   }
 
   /**
-   * Update key priority
+   * Updates the priority of an API key.
+   *
+   * @param {string} keyId - The ID of the key to update
+   * @param {number} priority - New priority value (higher = preferred)
+   * @returns {Promise<void>}
+   * @throws {Error} If the key doesn't exist
+   *
+   * @example
+   * ```typescript
+   * await provider.updateKeyPriority('anthropic-1234567890-abc123', 100);
+   * ```
    */
   async updateKeyPriority(keyId: string, priority: number): Promise<void> {
     const key = this.keys.find((k) => k.id === keyId);
@@ -185,7 +428,24 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Update key quota
+   * Updates the quota information for an API key.
+   *
+   * @param {string} keyId - The ID of the key to update
+   * @param {Object} quota - Quota information
+   * @param {number} quota.max - Maximum quota
+   * @param {number} [quota.used] - Current usage (defaults to 0 or existing value)
+   * @param {Date} [quota.resetAt] - When the quota resets
+   * @returns {Promise<void>}
+   * @throws {Error} If the key doesn't exist
+   *
+   * @example
+   * ```typescript
+   * await provider.updateKeyQuota('anthropic-1234567890-abc123', {
+   *   max: 1000000,
+   *   used: 50000,
+   *   resetAt: new Date('2024-02-01')
+   * });
+   * ```
    */
   async updateKeyQuota(
     keyId: string,
@@ -205,8 +465,20 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * List all keys (with masked values)
-   * Returns a copy to prevent external modification
+   * Lists all API keys for this provider with masked values.
+   *
+   * Returns a copy of the keys array to prevent external modification.
+   * Key values are masked for security (first 8 chars + last 4 chars).
+   *
+   * @returns {ApiKey[]} Array of keys with masked values
+   *
+   * @example
+   * ```typescript
+   * const keys = provider.listKeys();
+   * keys.forEach(key => {
+   *   console.log(`${key.id}: ${key.value}`); // 'sk-ant-...abcd'
+   * });
+   * ```
    */
   listKeys(): ApiKey[] {
     return [...this.keys].map((key) => ({
@@ -216,8 +488,22 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Get current active key (with plain value for internal use)
-   * Common implementation for all providers
+   * Gets the currently active API key with its plain value.
+   *
+   * The plain value is included for internal use (making API requests).
+   * Use carefully and never log or expose the returned value.
+   *
+   * @returns {ApiKey | undefined} The current key or undefined if none is set
+   *
+   * @example
+   * ```typescript
+   * const currentKey = provider.getCurrentKey();
+   * if (currentKey) {
+   *   const response = await fetch('https://api.example.com', {
+   *     headers: { 'Authorization': `Bearer ${currentKey.value}` }
+   *   });
+   * }
+   * ```
    */
   getCurrentKey(): ApiKey | undefined {
     const config = this.getConfig();
@@ -225,20 +511,41 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Get provider configuration
-   * Common implementation for all providers
+   * Gets the provider configuration.
+   *
+   * @returns {ProviderConfig} Current provider configuration
+   *
+   * @example
+   * ```typescript
+   * const config = provider.getConfig();
+   * console.log(config.strategy); // 'manual'
+   * console.log(config.keys); // Array of keys with masked values
+   * ```
    */
   getConfig(): ProviderConfig {
+    // Return stored currentKeyId, or fall back to first key if not set
+    const currentKeyId = this.currentKeyId ?? this.keys[0]?.id;
     return {
       keys: this.keys.map((key) => ({ ...key, value: this.maskKey(key.value) })),
       strategy: 'manual',
-      currentKeyId: this.keys[0]?.id,
+      currentKeyId,
     };
   }
 
   /**
-   * Load keys from storage
-   * Decrypts and restores keys
+   * Loads API keys from encrypted storage.
+   *
+   * Decrypts and restores keys from the secure storage into memory.
+   * Should be called after creating a provider instance.
+   *
+   * @returns {Promise<void>}
+   *
+   * @example
+   * ```typescript
+   * const provider = new AnthropicProvider(storage);
+   * await provider.loadFromStorage();
+   * const keys = provider.listKeys();
+   * ```
    */
   async loadFromStorage(): Promise<void> {
     const config = this.storage.getConfig();
@@ -247,6 +554,9 @@ export abstract class BaseProvider implements Provider {
     if (!providerConfig?.keys) {
       return;
     }
+
+    // Load current key ID from storage
+    this.currentKeyId = providerConfig.currentKeyId;
 
     this.keys = providerConfig.keys.map((key: any) => {
       let value = '';
@@ -271,7 +581,20 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Test connection with current key
+   * Tests the connection with the current API key.
+   *
+   * Validates the currently active key by calling the provider's
+   * validation endpoint.
+   *
+   * @returns {Promise<boolean>} True if connection is successful, false otherwise
+   *
+   * @example
+   * ```typescript
+   * const isConnected = await provider.testConnection();
+   * if (isConnected) {
+   *   console.log('Connection successful');
+   * }
+   * ```
    */
   async testConnection(): Promise<boolean> {
     const currentKey = this.getCurrentKey();
@@ -282,8 +605,21 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Get raw API key value for making requests
-   * This should only be used internally
+   * Gets the raw (unmasked) API key value for making requests.
+   *
+   * This method should only be used internally for making API requests.
+   * Never log or expose the returned value.
+   *
+   * @param {string} [keyId] - Optional key ID (defaults to current key)
+   * @returns {string | undefined} The raw key value or undefined if not found
+   *
+   * @example
+   * ```typescript
+   * const rawKey = provider.getRawKey();
+   * const response = await fetch('https://api.example.com', {
+   *   headers: { 'Authorization': `Bearer ${rawKey}` }
+   * });
+   * ```
    */
   getRawKey(keyId?: string): string | undefined {
     const key = keyId
@@ -293,8 +629,25 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Fetch usage from provider API
-   * Can be overridden by specific providers
+   * Fetches usage information from the provider's API.
+   *
+   * Can be overridden by provider implementations to fetch real-time
+   * usage data from the provider's API.
+   *
+   * @protected
+   * @param {string} key - The API key to fetch usage for
+   * @returns {Promise<{ used: number; max: number; resetAt?: Date } | null>} Usage data or null if unavailable
+   *
+   * @example
+   * ```typescript
+   * protected async fetchUsageFromApi(key: string) {
+   *   const response = await fetch('https://api.example.com/usage', {
+   *     headers: { 'Authorization': `Bearer ${key}` }
+   *   });
+   *   const data = await response.json();
+   *   return { used: data.used, max: data.max, resetAt: new Date(data.resetAt) };
+   * }
+   * ```
    */
   protected async fetchUsageFromApi(
     key: string
@@ -303,7 +656,14 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Get the next key based on priority or round-robin
+   * Gets the next key for rotation based on priority and round-robin.
+   *
+   * Keys are sorted by priority (higher first), then by last used time
+   * (least recently used preferred). Returns the key after the current
+   * one in the sorted list, wrapping around if necessary.
+   *
+   * @protected
+   * @returns {ApiKey | undefined} The next key or undefined if no keys exist
    */
   protected getNextKey(): ApiKey | undefined {
     if (this.keys.length === 0) {
@@ -331,7 +691,14 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Set a key as active
+   * Sets a key as the active key.
+   *
+   * Updates the key's lastUsedAt timestamp and persists to storage.
+   *
+   * @protected
+   * @param {string} keyId - The ID of the key to set as active
+   * @returns {Promise<void>}
+   * @throws {Error} If the key doesn't exist
    */
   protected async setActiveKey(keyId: string): Promise<void> {
     const key = this.keys.find((k) => k.id === keyId);
@@ -339,12 +706,19 @@ export abstract class BaseProvider implements Provider {
       throw new Error(`Key ${keyId} not found`);
     }
 
+    // Update the current key ID
+    this.currentKeyId = keyId;
     key.lastUsedAt = new Date();
     await this.saveToStorage();
   }
 
   /**
-   * Save keys to storage with encryption
+   * Saves all keys to encrypted storage.
+   *
+   * Encrypts all keys and persists them to secure storage.
+   *
+   * @protected
+   * @returns {Promise<void>}
    */
   protected async saveToStorage(): Promise<void> {
     const config = this.storage.getConfig();
@@ -373,7 +747,20 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Mask API key for display
+   * Masks an API key for display purposes.
+   *
+   * Shows the first 8 and last 4 characters, masking the middle.
+   * For keys shorter than 12 characters, shows all asterisks.
+   *
+   * @protected
+   * @param {string} key - The API key to mask
+   * @returns {string} The masked key (e.g., 'sk-ant-...abcd')
+   *
+   * @example
+   * ```typescript
+   * const masked = this.maskKey('sk-ant-api1234567890abcd');
+   * console.log(masked); // 'sk-ant-a...abcd'
+   * ```
    */
   protected maskKey(key: string): string {
     if (key.length <= 12) {
@@ -383,8 +770,20 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Get default quota for this provider
-   * Can be overridden by specific providers
+   * Gets the default quota limit for this provider.
+   *
+   * Can be overridden by provider implementations to return
+   * provider-specific default quotas.
+   *
+   * @protected
+   * @returns {number} The default quota limit
+   *
+   * @example
+   * ```typescript
+   * protected getDefaultQuota(): number {
+   *   return 1000000; // 1M tokens
+   * }
+   * ```
    */
   protected getDefaultQuota(): number {
     return 1000000;

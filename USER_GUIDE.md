@@ -190,7 +190,26 @@ API Key Rotator Status
 
 ### 第四步：使用 API Key
 
-#### 方法 1：导出环境变量
+#### 方法 1：自动同步到 Claude Code（推荐）
+
+当使用 `rotate` 命令切换 Key 时，工具会自动同步到 Claude Code 的 `settings.json`：
+
+```bash
+# 切换 Key（自动同步）
+api-key-rotator rotate zhipu
+```
+
+输出示例：
+```
+✓ Rotation successful
+  Previous: zhipu-xxx1
+  New: zhipu-xxx2
+  Synced to settings.json (ANTHROPIC_AUTH_TOKEN)
+```
+
+⚠️ **注意**: 同步后需要重启 Claude Code 才能生效。
+
+#### 方法 2：导出环境变量
 
 ```bash
 # 导出智谱的 Key
@@ -199,7 +218,7 @@ api-key-rotator export zhipu
 # 输出：export ZHIPU_API_KEY="你的key"
 ```
 
-#### 方法 2：查看当前使用的 Key
+#### 方法 3：查看当前使用的 Key
 
 ```bash
 api-key-rotator list zhipu
@@ -231,7 +250,7 @@ api-key-rotator add <服务商>
 ```bash
 api-key-rotator add zhipu
 api-key-rotator add moonshot -k "your-api-key-here"
-api-keyrotator add openai -k "sk-xxxx" -p 1
+api-key-rotator add openai -k "sk-xxxx" -p 1
 ```
 
 **参数说明：**
@@ -252,9 +271,9 @@ api-key-rotator remove zhipu <keyId>
 
 ### 2. 轮换策略
 
-#### 手动轮换
+#### 手动轮换（自动同步）
 
-手动触发 Key 切换：
+手动触发 Key 切换，工具会自动同步到 Claude Code 的 `settings.json`：
 
 ```bash
 api-key-rotator rotate zhipu
@@ -262,9 +281,30 @@ api-key-rotator rotate zhipu
 
 输出：
 ```
-✓ zhipu rotated successfully
+✓ Rotation successful
   Previous: zhipu-xxx1
   New: zhipu-xxx2
+  Synced to settings.json (ANTHROPIC_AUTH_TOKEN)
+```
+
+**支持的同步提供商：**
+- `zhipu` → `ANTHROPIC_AUTH_TOKEN`
+- `moonshot` → `ANTHROPIC_AUTH_TOKEN`
+- `minimax` → `ANTHROPIC_AUTH_TOKEN`
+- `anthropic` → `ANTHROPIC_AUTH_TOKEN`
+- `openai` → `OPENAI_API_KEY`
+- `google` → `GOOGLE_API_KEY`
+
+#### 手动同步
+
+如果需要手动同步当前 Key 到 settings.json：
+
+```bash
+# 同步到默认路径
+api-key-rotator sync zhipu
+
+# 同步到自定义路径
+api-key-rotator sync zhipu --path "C:\Users\YourName\.claude\settings.json"
 ```
 
 #### 配额轮换（自动）
@@ -413,10 +453,10 @@ api-key-rotator env --output ~/.env
 
 ```bash
 # 导出并设置环境变量
-export $(api-key-rotator env zhipi | grep "export")
+export $(api-key-rotator env zhipu | grep "export")
 
 # 或使用 eval
-eval $(api-key-rotator env zhipi)
+eval $(api-key-rotator env zhipu)
 ```
 
 **方式 2：写入 .env 文件**

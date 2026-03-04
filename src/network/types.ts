@@ -160,3 +160,19 @@ export interface FailoverConfig {
   /** Number of consecutive successes before marking as healthy */
   successThreshold: number;
 }
+
+/**
+ * Connection pool configuration
+ */
+export interface ConnectionPoolConfig {
+  /** Maximum number of connections per origin */
+  maxConnections?: number;
+  /** Maximum number of connections total across all origins */
+  maxTotalConnections?: number;
+  /** Keep-alive timeout in milliseconds */
+  keepAliveTimeout?: number;
+  /** Keep-alive maximum timeout in milliseconds */
+  keepAliveMaxTimeout?: number;
+  /** Connection timeout in milliseconds */
+  connectTimeout?: number;
+}

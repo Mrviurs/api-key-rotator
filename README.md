@@ -15,6 +15,7 @@
 - 🖥️ **15+ CLI 命令** - 完整的命令行工具
 - 📊 **守护进程** - 后台自动轮换
 - 💾 **环境变量导出** - 支持 7 种格式
+- 🔄 **自动同步** - 切换后自动同步到 Claude Code settings.json
 - ✅ **跨平台** - macOS、Windows、Linux
 
 ## 支持的 AI 服务商
@@ -118,10 +119,11 @@ api-key-rotator rotate zhipu
 
 | 命令 | 说明 |
 |------|------|
-| `rotate <provider>` | 手动轮换 Key |
+| `rotate <provider>` | 手动轮换 Key（自动同步到 settings.json） |
 | `config <provider>` | 配置轮换策略 |
 | `daemon` | 启动守护进程 |
 | `usage <provider>` | 查看使用量 |
+| `sync <provider>` | 手动同步到 Claude Code settings.json |
 
 ### 导出操作
 
@@ -270,6 +272,47 @@ api-key-rotator daemon --once
 # 检查指定 providers
 api-key-rotator daemon --once -p zhipu,moonshot
 ```
+
+## 自动同步到 Claude Code
+
+当使用 `rotate` 命令切换 API key 时，工具会自动同步到 Claude Code 的 `settings.json` 文件。
+
+### 支持的提供商
+
+| Provider | settings.json 环境变量 |
+|----------|------------------------|
+| zhipu | `ANTHROPIC_AUTH_TOKEN` |
+| moonshot | `ANTHROPIC_AUTH_TOKEN` |
+| minimax | `ANTHROPIC_AUTH_TOKEN` |
+| anthropic | `ANTHROPIC_AUTH_TOKEN` |
+| openai | `OPENAI_API_KEY` |
+| google | `GOOGLE_API_KEY` |
+
+### 使用方式
+
+```bash
+# 切换 API key（自动同步到 settings.json）
+api-key-rotator rotate zhipu
+
+# 输出示例：
+# ✓ Rotation successful
+#   Previous: zhipu-xxx
+#   New: zhipu-yyy
+#   Synced to settings.json (ANTHROPIC_AUTH_TOKEN)
+```
+
+### 手动同步
+
+如果需要手动同步当前 key 到 settings.json：
+
+```bash
+api-key-rotator sync zhipu
+
+# 指定自定义路径
+api-key-rotator sync zhipu --path "C:\Users\YourName\.claude\settings.json"
+```
+
+⚠️ **注意**: 同步后需要重启 Claude Code 才能生效。
 
 ## 环境变量映射
 

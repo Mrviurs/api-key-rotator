@@ -7,6 +7,17 @@ import * as crypto from 'crypto';
 import { EncryptedData, DEFAULT_ENCRYPTION_CONFIG, EncryptionConfig } from './types.js';
 
 /**
+ * Key derivation cache to avoid repeated PBKDF2 operations
+ * Cache key format: password + salt (base64)
+ */
+const keyCache = new Map<string, Buffer>();
+
+/**
+ * Maximum number of cached keys (prevents unbounded memory growth)
+ */
+const MAX_CACHE_SIZE = 100;
+
+/**
  * Generate a random salt
  */
 export function generateSalt(length: number): Buffer {
@@ -22,6 +33,7 @@ export function generateIV(length: number): Buffer {
 
 /**
  * Derive a key from password using PBKDF2
+ * Uses caching to avoid repeated expensive derivations
  */
 export function deriveKey(
   password: string,
@@ -29,15 +41,42 @@ export function deriveKey(
   iterations: number,
   keyLength: number
 ): Promise<Buffer> {
+  // Create cache key from password and salt
+  const cacheKey = `${password}:${salt.toString('base64')}:${iterations}:${keyLength}`;
+
+  // Check cache first
+  const cached = keyCache.get(cacheKey);
+  if (cached) {
+    return Promise.resolve(cached);
+  }
+
+  // Derive the key
   return new Promise((resolve, reject) => {
     crypto.pbkdf2(password, salt, iterations, keyLength, 'sha256', (err, derivedKey) => {
       if (err) {
         reject(err);
       } else {
+        // Cache the result (with size limit)
+        if (keyCache.size >= MAX_CACHE_SIZE) {
+          // Remove oldest entry (first entry in Map)
+          const firstKey = keyCache.keys().next().value;
+          if (firstKey !== undefined) {
+            keyCache.delete(firstKey);
+          }
+        }
+        keyCache.set(cacheKey, derivedKey);
         resolve(derivedKey);
       }
     });
   });
+}
+
+/**
+ * Clear the key derivation cache
+ * Call this when password changes or for security cleanup
+ */
+export function clearKeyCache(): void {
+  keyCache.clear();
 }
 
 /**
@@ -135,12 +174,23 @@ export async function hashPassword(password: string, salt?: Buffer): Promise<{ h
 
 /**
  * Verify a password against a hash
+ * Uses constant-time comparison to prevent timing attacks
  */
 export async function verifyPassword(password: string, hash: string, saltBase64: string): Promise<boolean> {
   try {
     const salt = Buffer.from(saltBase64, 'base64');
     const derivedKey = await deriveKey(password, salt, 100000, 32);
-    return derivedKey.toString('hex') === hash;
+
+    // Use constant-time comparison to prevent timing attacks
+    const derivedKeyBuffer = Buffer.from(derivedKey.toString('hex'), 'hex');
+    const hashBuffer = Buffer.from(hash, 'hex');
+
+    // Ensure buffers are same length before comparison
+    if (derivedKeyBuffer.length !== hashBuffer.length) {
+      return false;
+    }
+
+    return crypto.timingSafeEqual(derivedKeyBuffer, hashBuffer);
   } catch {
     return false;
   }

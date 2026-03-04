@@ -1,13 +1,74 @@
 /**
  * Google (Gemini) Provider Implementation
- * Supports Gemini API with key rotation and usage tracking
+ *
+ * Provides integration with Google AI's Gemini API including:
+ * - API key validation and rotation
+ * - Usage tracking and quota management
+ * - Support for Gemini models with streaming, function calling, and vision
+ * - Chat completion with multimodal content support
+ *
+ * @example
+ * ```typescript
+ * import { GoogleProvider } from './providers/google.js';
+ * import { SecureStorage } from './core/storage.js';
+ *
+ * const storage = new SecureStorage();
+ * await storage.init();
+ * const provider = new GoogleProvider(storage);
+ * await provider.loadFromStorage();
+ *
+ * // Validate a key
+ * const isValid = await provider.validateKey('your-api-key');
+ *
+ * // Add a new key
+ * await provider.addKey('your-api-key', 100);
+ *
+ * // Get available models
+ * const models = await provider.getAvailableModels();
+ * console.log(models); // ['gemini-2.0-flash-exp', 'gemini-1.5-pro', ...]
+ *
+ * // Make a chat completion
+ * const response = await provider.chatCompletion({
+ *   messages: [{ role: 'user', content: 'Hello!' }],
+ * });
+ * ```
+ *
+ * @see {@link https://ai.google.dev/docs | Google AI Documentation}
+ * @see {@link https://generativelanguage.googleapis.com | API Base URL}
  */
 
 import { BaseProvider } from '../core/base-provider.js';
 import { ProviderInfo } from '../core/provider.js';
 import { SecureStorage } from '../core/storage.js';
 
+/**
+ * Google AI (Gemini) API provider for Gemini models.
+ * Extends BaseProvider to implement Google-specific key validation, quota management,
+ * and additional functionality like model listing and chat completion.
+ *
+ * @class GoogleProvider
+ * @extends {BaseProvider}
+ *
+ * @example
+ * ```typescript
+ * const storage = new SecureStorage();
+ * await storage.init();
+ * const provider = new GoogleProvider(storage);
+ * ```
+ */
 export class GoogleProvider extends BaseProvider {
+  /**
+   * Creates a new Google AI provider instance.
+   *
+   * @param {SecureStorage} storage - The secure storage instance for persisting API keys
+   *
+   * @example
+   * ```typescript
+   * const storage = new SecureStorage();
+   * await storage.init();
+   * const provider = new GoogleProvider(storage);
+   * ```
+   */
   constructor(storage: SecureStorage) {
     const info: ProviderInfo = {
       name: 'google',
@@ -26,8 +87,25 @@ export class GoogleProvider extends BaseProvider {
   }
 
   /**
-   * Validate a Google API key
-   * Uses the models list endpoint which requires authentication
+   * Validates a Google API key by listing available models.
+   *
+   * Uses the Models API endpoint to verify the key.
+   * Returns true if the key is valid and models are accessible, false otherwise.
+   *
+   * @param {string} key - The Google API key to validate
+   * @returns {Promise<boolean>} True if the key is valid, false otherwise
+   *
+   * @example
+   * ```typescript
+   * const provider = new GoogleProvider(storage);
+   * const isValid = await provider.validateKey('your-api-key');
+   * console.log(isValid); // true or false
+   * ```
+   *
+   * @remarks
+   * - Queries /v1beta/models endpoint
+   * - Returns true for 200 OK with models array, or 403 (valid key with permission issues)
+   * - Returns false for other status codes or network errors
    */
   async validateKey(key: string): Promise<boolean> {
     try {
@@ -59,9 +137,25 @@ export class GoogleProvider extends BaseProvider {
   }
 
   /**
-   * Fetch usage information from Google AI API
-   * Note: Google's free tier doesn't provide detailed usage endpoints
-   * This returns estimated usage based on quota limits
+   * Fetches usage information from Google AI API.
+   *
+   * Note: Google's free tier doesn't provide detailed usage endpoints.
+   * This returns estimated usage based on quota limits with calculated reset time.
+   *
+   * @protected
+   * @param {string} key - The Google API key to query usage for
+   * @returns {Promise<{ used: number; max: number; resetAt?: Date } | null>} Usage information or null if unavailable
+   *
+   * @example
+   * ```typescript
+   * const usage = await provider.fetchUsageFromApi('your-api-key');
+   * console.log(usage); // { used: 0, max: 1500, resetAt: Date }
+   * ```
+   *
+   * @remarks
+   * - Returns default quota of 1500 requests per day for free tier
+   * - Reset time is calculated as midnight Pacific Time
+   * - Actual usage is not exposed by Google's API
    */
   protected async fetchUsageFromApi(
     key: string
@@ -104,23 +198,62 @@ export class GoogleProvider extends BaseProvider {
   }
 
   /**
-   * Get default quota for Google AI
-   * Free tier: 1500 requests per day
-   * Pay-as-you-go tier: varies by plan
+   * Gets the default quota limit for Google AI API.
+   *
+   * Returns the default request quota for Google's free tier.
+   *
+   * @protected
+   * @returns {number} The default quota in requests (1,500)
+   *
+   * @example
+   * ```typescript
+   * const quota = provider.getDefaultQuota();
+   * console.log(quota); // 1500
+   * ```
+   *
+   * @remarks
+   * - Free tier: 1,500 requests per day
+   * - Pay-as-you-go tier: varies by plan
+   * - Quota resets daily at midnight Pacific Time
    */
   protected getDefaultQuota(): number {
     return 1500;
   }
 
   /**
-   * Get the current model being used
+   * Gets the current default model for this provider.
+   *
+   * @returns {string} The current default model name
+   *
+   * @example
+   * ```typescript
+   * const model = provider.getCurrentModel();
+   * console.log(model); // 'gemini-2.0-flash-exp'
+   * ```
    */
   getCurrentModel(): string {
     return this.info.defaultModel || 'gemini-2.0-flash-exp';
   }
 
   /**
-   * Get available models for this provider
+   * Gets a list of available Gemini models for the current API key.
+   *
+   * Queries the models endpoint and filters for Gemini models only.
+   *
+   * @returns {Promise<string[]>} Array of available model names
+   *
+   * @example
+   * ```typescript
+   * const models = await provider.getAvailableModels();
+   * console.log(models);
+   * // ['gemini-2.0-flash-exp', 'gemini-1.5-pro', 'gemini-1.5-flash', ...]
+   * ```
+   *
+   * @remarks
+   * - Returns an empty array if no active key is set
+   * - Filters results to include only 'gemini' models
+   * - Removes 'models/' prefix from model names
+   * - Returns sorted array for consistent ordering
    */
   async getAvailableModels(): Promise<string[]> {
     const currentKey = this.getCurrentKey();
@@ -158,7 +291,44 @@ export class GoogleProvider extends BaseProvider {
   }
 
   /**
-   * Make a chat completion request using the current active key
+   * Makes a chat completion request using the current active API key.
+   *
+   * Supports both text and multimodal content (images). Converts standard message
+   * format to Gemini's format automatically.
+   *
+   * @param {Object} params - Chat completion parameters
+   * @param {string} [params.model] - Model to use (defaults to current model)
+   * @param {Array} params.messages - Array of message objects with role and content
+   * @param {number} [params.temperature] - Temperature for response generation (0-1)
+   * @param {number} [params.maxTokens] - Maximum tokens in response
+   * @param {boolean} [params.stream] - Whether to stream responses
+   * @returns {Promise<Response>} The fetch Response object
+   *
+   * @example
+   * ```typescript
+   * // Text-only chat
+   * const response = await provider.chatCompletion({
+   *   messages: [{ role: 'user', content: 'Hello!' }],
+   *   temperature: 0.7,
+   * });
+   *
+   * // Multimodal chat with images
+   * const response = await provider.chatCompletion({
+   *   messages: [{
+   *     role: 'user',
+   *     content: [
+   *       { type: 'text', text: 'What is in this image?' },
+   *       { type: 'image', image: 'base64-encoded-image' }
+   *     ]
+   *   }],
+   * });
+   * ```
+   *
+   * @remarks
+   * - Automatically converts message roles ('assistant' -> 'model')
+   * - Supports multimodal content with inline data for images
+   * - Throws error if no active API key is available
+   * - Returns raw Response object for further processing
    */
   async chatCompletion(params: {
     model?: string;
@@ -229,7 +399,20 @@ export class GoogleProvider extends BaseProvider {
 }
 
 /**
- * Factory function to create a Google provider
+ * Factory function to create a Google provider instance.
+ *
+ * @param {SecureStorage} storage - The secure storage instance for persisting API keys
+ * @returns {GoogleProvider} A new Google provider instance
+ *
+ * @example
+ * ```typescript
+ * import { createGoogleProvider } from './providers/google.js';
+ * import { SecureStorage } from './core/storage.js';
+ *
+ * const storage = new SecureStorage();
+ * await storage.init();
+ * const provider = createGoogleProvider(storage);
+ * ```
  */
 export function createGoogleProvider(storage: SecureStorage): GoogleProvider {
   return new GoogleProvider(storage);

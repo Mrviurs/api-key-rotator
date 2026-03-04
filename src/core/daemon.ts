@@ -40,10 +40,48 @@ export interface RotationEvent {
 class Logger {
   private logLevel: 'debug' | 'info' | 'warn' | 'error';
   private logFile: string;
+  private buffer: string[] = [];
+  private flushInterval: NodeJS.Timeout | null = null;
+  private readonly BUFFER_SIZE = 50; // Flush after 50 messages
+  private readonly FLUSH_MS = 100; // Or every 100ms
 
   constructor(logLevel: 'debug' | 'info' | 'warn' | 'error' = 'info') {
     this.logLevel = logLevel;
     this.logFile = getLogFilePath();
+
+    // Start periodic flush
+    this.startFlushInterval();
+  }
+
+  private startFlushInterval(): void {
+    this.flushInterval = setInterval(() => {
+      this.flush().catch(err => {
+        console.error('Failed to flush log buffer:', err);
+      });
+    }, this.FLUSH_MS);
+  }
+
+  private async flush(): Promise<void> {
+    if (this.buffer.length === 0) {
+      return;
+    }
+
+    const toWrite = this.buffer.join('\n') + '\n';
+    this.buffer = [];
+
+    try {
+      await fs.appendFile(this.logFile, toWrite);
+    } catch (err) {
+      console.error('Failed to write to log file:', err);
+    }
+  }
+
+  async stop(): Promise<void> {
+    if (this.flushInterval) {
+      clearInterval(this.flushInterval);
+      this.flushInterval = null;
+    }
+    await this.flush();
   }
 
   private shouldLog(level: 'debug' | 'info' | 'warn' | 'error'): boolean {
@@ -64,10 +102,12 @@ class Logger {
     const formatted = this.formatMessage(level, message);
     console.log(formatted);
 
-    try {
-      await fs.appendFile(this.logFile, formatted + '\n');
-    } catch {
-      // Ignore logging errors
+    // Add to buffer instead of immediate write
+    this.buffer.push(formatted);
+
+    // Flush if buffer is full
+    if (this.buffer.length >= this.BUFFER_SIZE) {
+      await this.flush();
     }
   }
 
@@ -158,6 +198,9 @@ export class Daemon extends EventEmitter {
     const uptime = Math.round((Date.now() - this.startTime) / 1000);
     await this.logger.info(`Daemon stopped. Uptime: ${uptime}s, Rotations: ${this.rotationsPerformed}, Failed: ${this.rotationsFailed}`);
 
+    // Flush and stop the logger
+    await this.logger.stop();
+
     this.emit('stopped');
   }
 
@@ -185,133 +228,163 @@ export class Daemon extends EventEmitter {
 
     await this.logger.debug('Starting rotation check...');
 
-    for (const providerName of providersToCheck) {
-      const providerConfig = config.rotation[providerName] as { strategy: string } | undefined;
+    // Process providers in parallel for improved performance
+    const results = await Promise.allSettled(
+      providersToCheck.map(async (providerName) => {
+        const providerConfig = config.rotation[providerName] as { strategy: string } | undefined;
 
-      if (!providerConfig || providerConfig.strategy === 'manual') {
-        await this.logger.debug(`Skipping ${providerName} (manual strategy)`);
-        continue;
-      }
-
-      try {
-        const providerInstance = ProviderFactory.create(providerName, this.storage);
-        await providerInstance.loadFromStorage();
-
-        const keys = providerInstance.listKeys();
-        if (keys.length === 0) {
-          await this.logger.debug(`Skipping ${providerName} (no keys)`);
-          continue;
+        if (!providerConfig || providerConfig.strategy === 'manual') {
+          await this.logger.debug(`Skipping ${providerName} (manual strategy)`);
+          return;
         }
 
-        const context = {
-          provider: providerInstance,
-          config: {
-            ...providerConfig,
-            strategy: providerConfig.strategy as 'schedule' | 'quota' | 'manual',
-          },
-          lastRotation: undefined,
-        };
+        try {
+          const providerInstance = ProviderFactory.create(providerName, this.storage);
+          await providerInstance.loadFromStorage();
 
-        const shouldRotate = await this.rotator.shouldRotate(context);
+          const keys = providerInstance.listKeys();
+          if (keys.length === 0) {
+            await this.logger.debug(`Skipping ${providerName} (no keys)`);
+            return;
+          }
 
-        if (shouldRotate) {
-          await this.logger.info(`[${new Date().toISOString()}] Rotating ${providerName}...`);
-
-          const result = await this.rotator.rotate(context);
-
-          const event: RotationEvent = {
-            provider: providerName,
-            success: result.success,
-            previousKey: result.previousKeyId,
-            newKey: result.newKeyId,
-            reason: result.reason,
-            timestamp: new Date(),
+          const context = {
+            provider: providerInstance,
+            config: {
+              ...providerConfig,
+              strategy: providerConfig.strategy as 'schedule' | 'quota' | 'manual',
+            },
+            lastRotation: undefined,
           };
 
-          this.emit('rotation', event);
+          const shouldRotate = await this.rotator.shouldRotate(context);
 
-          if (result.success) {
-            this.rotationsPerformed++;
-            await this.logger.info(`✓ ${providerName} rotated successfully (previous: ${result.previousKeyId}, new: ${result.newKeyId})`);
+          if (shouldRotate) {
+            await this.logger.info(`[${new Date().toISOString()}] Rotating ${providerName}...`);
+
+            const result = await this.rotator.rotate(context);
+
+            const event: RotationEvent = {
+              provider: providerName,
+              success: result.success,
+              previousKey: result.previousKeyId,
+              newKey: result.newKeyId,
+              reason: result.reason,
+              timestamp: new Date(),
+            };
+
+            this.emit('rotation', event);
+
+            if (result.success) {
+              this.rotationsPerformed++;
+              await this.logger.info(`✓ ${providerName} rotated successfully (previous: ${result.previousKeyId}, new: ${result.newKeyId})`);
+            } else {
+              this.rotationsFailed++;
+              await this.logger.error(`✗ ${providerName} rotation failed: ${result.reason}`);
+              this.emit('rotationFailed', event);
+            }
           } else {
-            this.rotationsFailed++;
-            await this.logger.error(`✗ ${providerName} rotation failed: ${result.reason}`);
-            this.emit('rotationFailed', event);
+            await this.logger.debug(`No rotation needed for ${providerName}`);
           }
-        } else {
-          await this.logger.debug(`No rotation needed for ${providerName}`);
+        } catch (error) {
+          this.rotationsFailed++;
+          const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+          await this.logger.error(`Error checking ${providerName}: ${errorMessage}`);
+          this.emit('error', { provider: providerName, error: errorMessage });
         }
-      } catch (error) {
-        this.rotationsFailed++;
-        const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-        await this.logger.error(`Error checking ${providerName}: ${errorMessage}`);
-        this.emit('error', { provider: providerName, error: errorMessage });
-      }
+      })
+    );
+
+    // Log summary of any rejected promises
+    const rejected = results.filter(r => r.status === 'rejected');
+    if (rejected.length > 0) {
+      await this.logger.warn(`${rejected.length} provider(s) encountered unexpected errors`);
     }
 
     await this.logger.debug('Rotation check completed');
   }
 
   /**
-   * Perform a health check on all providers
+   * Perform a health check on all providers (parallel processing)
    */
   async healthCheck(): Promise<Record<string, boolean>> {
-    const results: Record<string, boolean> = {};
-
     const providers = ProviderFactory.list();
 
-    for (const providerName of providers) {
-      try {
-        const providerInstance = ProviderFactory.create(providerName, this.storage);
-        await providerInstance.loadFromStorage();
-        const currentKey = providerInstance.getCurrentKey();
+    // Check all providers in parallel
+    const results = await Promise.allSettled(
+      providers.map(async (providerName): Promise<[string, boolean]> => {
+        try {
+          const providerInstance = ProviderFactory.create(providerName, this.storage);
+          await providerInstance.loadFromStorage();
+          const currentKey = providerInstance.getCurrentKey();
 
-        if (!currentKey) {
-          results[providerName] = false;
-          continue;
+          if (!currentKey) {
+            return [providerName, false];
+          }
+
+          const isValid = await providerInstance.validateKey(currentKey.value);
+
+          if (!isValid) {
+            await this.logger.warn(`Health check failed for ${providerName} (invalid key)`);
+          }
+
+          return [providerName, isValid];
+        } catch (error) {
+          await this.logger.error(`Health check error for ${providerName}: ${error}`);
+          return [providerName, false];
         }
+      })
+    );
 
-        const isValid = await providerInstance.validateKey(currentKey.value);
-        results[providerName] = isValid;
-
-        if (!isValid) {
-          await this.logger.warn(`Health check failed for ${providerName} (invalid key)`);
-        }
-      } catch (error) {
-        results[providerName] = false;
-        await this.logger.error(`Health check error for ${providerName}: ${error}`);
+    // Convert results array to object
+    const healthResults: Record<string, boolean> = {};
+    for (const result of results) {
+      if (result.status === 'fulfilled') {
+        const [provider, isHealthy] = result.value;
+        healthResults[provider] = isHealthy;
       }
     }
 
-    return results;
+    return healthResults;
   }
 
   /**
-   * Get usage statistics for all providers
+   * Get usage statistics for all providers (parallel processing)
    */
   async getUsageStats(): Promise<Record<string, { used: number; max: number; percentage: number }>> {
-    const stats: Record<string, { used: number; max: number; percentage: number }> = {};
-
     const providers = ProviderFactory.list();
 
-    for (const providerName of providers) {
-      try {
-        const providerInstance = ProviderFactory.create(providerName, this.storage);
-        await providerInstance.loadFromStorage();
-        const currentKey = providerInstance.getCurrentKey();
+    // Fetch usage stats for all providers in parallel
+    const results = await Promise.allSettled(
+      providers.map(async (providerName): Promise<[string, { used: number; max: number; percentage: number }] | null> => {
+        try {
+          const providerInstance = ProviderFactory.create(providerName, this.storage);
+          await providerInstance.loadFromStorage();
+          const currentKey = providerInstance.getCurrentKey();
 
-        if (!currentKey) {
-          continue;
+          if (!currentKey) {
+            return null;
+          }
+
+          const usage = await providerInstance.getUsage(currentKey.value);
+          return [providerName, {
+            used: usage.used,
+            max: usage.max,
+            percentage: usage.percentageUsed,
+          }];
+        } catch {
+          // Skip errors for individual providers
+          return null;
         }
+      })
+    );
 
-        const usage = await providerInstance.getUsage(currentKey.value);
-        stats[providerName] = {
-          used: usage.used,
-          max: usage.max,
-          percentage: usage.percentageUsed,
-        };
-      } catch {
-        // Skip errors
+    // Convert results to object, filtering out nulls
+    const stats: Record<string, { used: number; max: number; percentage: number }> = {};
+    for (const result of results) {
+      if (result.status === 'fulfilled' && result.value !== null) {
+        const [provider, stat] = result.value;
+        stats[provider] = stat;
       }
     }
 

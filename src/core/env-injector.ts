@@ -5,8 +5,8 @@
 
 import { promises as fs } from 'fs';
 import { join } from 'path';
-import { homedir } from 'os';
 import { Provider } from './provider.js';
+import { getConfigDir, ensureConfigDir } from '../config/paths.js';
 
 export type ExportFormat = 'env' | 'bash' | 'zsh' | 'fish' | 'json' | 'powershell' | 'cmd';
 
@@ -22,7 +22,7 @@ export class EnvInjector {
   private envFile: string;
 
   constructor() {
-    this.configDir = join(homedir(), '.api-key-rotator');
+    this.configDir = getConfigDir();
     this.envFile = join(this.configDir, '.env');
   }
 
@@ -77,7 +77,7 @@ export class EnvInjector {
 
     // Write to file if output path specified
     if (options.output) {
-      await this.writeToFile(output, output, options.append ?? false);
+      await this.writeToFile(options.output, output, options.append ?? false);
     }
 
     return output;
